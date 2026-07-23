@@ -18,7 +18,7 @@ export const getProductos = async (req, res) => {
       paisOrigenId: producto.id_pais_origen // ← Cambiado de paisOrigenId a pais_origen_id
     }));
     
-    console.log('Productos mapeados:', productosMapeados); // Para debug
+    //console.log('Productos mapeados:', productosMapeados); // Para debug
     res.json(productosMapeados);
   } catch (error) {
     console.error("Error al obtener productos:", error);

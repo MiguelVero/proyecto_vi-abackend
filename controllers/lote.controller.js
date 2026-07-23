@@ -1,6 +1,7 @@
-// src/controllers/lote.controller.js
+// src/controllers/lote.controller.js - VERSIÓN COMPLETA CORREGIDA
 import db from "../config/db.js";
-// src/controllers/lote.controller.js - AGREGAR AL INICIO
+
+// Función auxiliar para generar número de lote único
 const generarNumeroLoteUnico = async (connection, prefijo, idProducto) => {
   const fecha = new Date();
   const año = fecha.getFullYear();
@@ -8,7 +9,6 @@ const generarNumeroLoteUnico = async (connection, prefijo, idProducto) => {
   
   const baseLote = `${prefijo}-${año}${mes}`;
   
-  // Buscar lotes del mismo mes y producto
   const [lotesExistentes] = await connection.query(
     `SELECT numero_lote FROM lote_producto 
      WHERE numero_lote LIKE ? AND id_producto = ? AND activo = 1
@@ -30,7 +30,10 @@ const generarNumeroLoteUnico = async (connection, prefijo, idProducto) => {
   
   return `${baseLote}-${consecutivo.toString().padStart(3, '0')}`;
 };
-// Obtener todos los lotes
+
+// ============================================
+// 📥 OBTENER TODOS LOS LOTES
+// ============================================
 export const getLotes = async (req, res) => {
   try {
     const [rows] = await db.query(`
@@ -50,16 +53,14 @@ export const getLotes = async (req, res) => {
       LEFT JOIN producto p ON l.id_producto = p.id_producto
       LEFT JOIN marcas m ON p.id_marca = m.id_marca
       LEFT JOIN categorias c ON p.id_categoria = c.id_categoria
-      WHERE l.activo = 1 
-      AND l.cantidad_actual > 0  -- ✅ SOLO LOTES CON STOCK
-      ORDER BY l.fecha_caducidad ASC, l.fecha_creacion DESC`);
+      ORDER BY l.activo DESC, l.fecha_caducidad ASC, l.fecha_creacion DESC
+    `);
     
-    // Mapear a la estructura que espera el frontend
     const lotesMapeados = rows.map(lote => ({
       id_lote: lote.id_lote,
       id_producto: lote.id_producto,
       numero_lote: lote.numero_lote,
-     fecha_caducidad: lote.fecha_caducidad,
+      fecha_caducidad: lote.fecha_caducidad,
       cantidad_inicial: lote.cantidad_inicial,
       cantidad_actual: lote.cantidad_actual,
       fecha_creacion: lote.fecha_creacion,
@@ -71,14 +72,18 @@ export const getLotes = async (req, res) => {
       }
     }));
     
-  res.json(lotesMapeados);
+    console.log(`📦 ${lotesMapeados.length} lotes cargados (${lotesMapeados.filter(l => l.activo).length} activos, ${lotesMapeados.filter(l => !l.activo).length} inactivos)`);
+    
+    res.json(lotesMapeados);
   } catch (error) {
     console.error("Error al obtener lotes:", error);
     res.status(500).json({ message: "Error al obtener lotes" });
   }
 };
 
-// Obtener lote por ID
+// ============================================
+// 🔍 OBTENER LOTE POR ID
+// ============================================
 export const getLoteById = async (req, res) => {
   try {
     const [rows] = await db.query(`
@@ -91,7 +96,7 @@ export const getLoteById = async (req, res) => {
       LEFT JOIN producto p ON l.id_producto = p.id_producto
       LEFT JOIN marcas m ON p.id_marca = m.id_marca
       LEFT JOIN categorias c ON p.id_categoria = c.id_categoria
-      WHERE l.id_lote = ? AND l.activo = 1`,
+      WHERE l.id_lote = ?`,
       [req.params.id]
     );
     
@@ -104,7 +109,7 @@ export const getLoteById = async (req, res) => {
       id_lote: lote.id_lote,
       id_producto: lote.id_producto,
       numero_lote: lote.numero_lote,
-       fecha_caducidad: lote.fecha_caducidad,
+      fecha_caducidad: lote.fecha_caducidad,
       cantidad_inicial: lote.cantidad_inicial,
       cantidad_actual: lote.cantidad_actual,
       fecha_creacion: lote.fecha_creacion,
@@ -122,7 +127,10 @@ export const getLoteById = async (req, res) => {
     res.status(500).json({ message: "Error al obtener lote" });
   }
 };
-// src/controllers/lote.controller.js - MODIFICAR createLote
+
+// ============================================
+// ➕ CREAR LOTE
+// ============================================
 export const createLote = async (req, res) => {
   const connection = await db.getConnection();
   try {
@@ -133,7 +141,6 @@ export const createLote = async (req, res) => {
 
     console.log('📦 DATOS RECIBIDOS EN BACKEND (LOTE):', req.body);
 
-    // Validar producto
     const [productoRows] = await connection.query(
       "SELECT nombre FROM producto WHERE id_producto = ? AND activo = 1",
       [id_producto]
@@ -144,7 +151,6 @@ export const createLote = async (req, res) => {
       return res.status(404).json({ message: "Producto no encontrado" });
     }
 
-    // Generar número de lote si no viene
     let numeroLoteFinal = numero_lote;
     if (!numero_lote || numero_lote.trim() === "") {
       const nombre = productoRows[0].nombre;
@@ -156,7 +162,6 @@ export const createLote = async (req, res) => {
       numeroLoteFinal = await generarNumeroLoteUnico(connection, prefijo, id_producto);
     }
 
-    // 🟢 **IMPORTANTE: Solo insertar el lote, NO actualizar stock del producto**
     const [result] = await connection.query(
       `INSERT INTO lote_producto 
         (id_producto, numero_lote, fecha_caducidad, cantidad_inicial, cantidad_actual) 
@@ -165,12 +170,6 @@ export const createLote = async (req, res) => {
     );
 
     console.log('✅ Lote creado sin afectar stock del producto');
-
-    // ❌ **ELIMINADO: NO actualizar stock aquí - lo hará el movimiento**
-    // await connection.query(
-    //   "UPDATE producto SET stock = stock + ? WHERE id_producto = ?",
-    //   [cantidad_inicial, id_producto]
-    // );
 
     await connection.commit();
 
@@ -192,19 +191,23 @@ export const createLote = async (req, res) => {
   }
 };
 
-
-// Actualizar lote
+// ============================================
+// ✏️ ACTUALIZAR LOTE (VERSIÓN CORREGIDA)
+// ============================================
 export const updateLote = async (req, res) => {
   const connection = await db.getConnection();
   try {
     await connection.beginTransaction();
 
-    const { id_producto, numero_lote, fecha_caducidad, cantidad_actual } = req.body;
+    const { id_producto, numero_lote, fecha_caducidad, cantidad_actual, activo } = req.body;
     const id_lote = req.params.id;
 
-    // Verificar que el lote existe
+    console.log('📦 Datos recibidos para actualizar lote:', { 
+      id_lote, id_producto, numero_lote, fecha_caducidad, cantidad_actual, activo 
+    });
+
     const [loteRows] = await connection.query(
-      "SELECT * FROM lote_producto WHERE id_lote = ? AND activo = 1",
+      "SELECT * FROM lote_producto WHERE id_lote = ?",
       [id_lote]
     );
     
@@ -214,61 +217,174 @@ export const updateLote = async (req, res) => {
     }
 
     const loteActual = loteRows[0];
+    const estadoAnterior = loteActual.activo;
+    const idProducto = loteActual.id_producto;
 
-    // Verificar si el nuevo número de lote ya existe (excluyendo el actual)
-    const [loteExistente] = await connection.query(
-      "SELECT id_lote FROM lote_producto WHERE numero_lote = ? AND id_lote != ? AND activo = 1",
-      [numero_lote, id_lote]
-    );
-    
-    if (loteExistente.length > 0) {
-      await connection.rollback();
-      return res.status(409).json({ message: "Ya existe otro lote con este número" });
+    // CONSTRUIR QUERY DINÁMICA
+    const updates = [];
+    const values = [];
+
+    if (id_producto !== undefined) {
+      const [productoExists] = await connection.query(
+        "SELECT id_producto FROM producto WHERE id_producto = ? AND activo = 1",
+        [id_producto]
+      );
+      if (productoExists.length === 0) {
+        await connection.rollback();
+        return res.status(404).json({ message: "Producto no encontrado" });
+      }
+      updates.push("id_producto = ?");
+      values.push(id_producto);
     }
 
-    // Actualizar el lote
-    await connection.query(
-      `UPDATE lote_producto 
-       SET id_producto = ?, numero_lote = ?, fecha_caducidad = ?, cantidad_actual = ?
-       WHERE id_lote = ?`,
-      [id_producto, numero_lote, fecha_caducidad, cantidad_actual, id_lote]
-    );
+    if (numero_lote !== undefined && numero_lote !== null) {
+      const [loteExistente] = await connection.query(
+        "SELECT id_lote FROM lote_producto WHERE numero_lote = ? AND id_lote != ?",
+        [numero_lote, id_lote]
+      );
+      if (loteExistente.length > 0) {
+        await connection.rollback();
+        return res.status(409).json({ message: "Ya existe otro lote con este número" });
+      }
+      updates.push("numero_lote = ?");
+      values.push(numero_lote);
+    }
 
-    // Si cambió la cantidad, registrar movimiento de ajuste
-    if (cantidad_actual !== loteActual.cantidad_actual) {
-      const diferencia = cantidad_actual - loteActual.cantidad_actual;
-      const id_usuario = req.user.id_usuario;
+    if (fecha_caducidad !== undefined && fecha_caducidad !== null) {
+      updates.push("fecha_caducidad = ?");
+      values.push(fecha_caducidad);
+    }
+
+    if (cantidad_actual !== undefined && cantidad_actual !== null) {
+      updates.push("cantidad_actual = ?");
+      values.push(cantidad_actual);
+    }
+
+    if (activo !== undefined && activo !== null) {
+      updates.push("activo = ?");
+      values.push(activo);
+    }
+
+    if (updates.length === 0) {
+      await connection.rollback();
+      return res.status(400).json({ message: "No se enviaron campos para actualizar" });
+    }
+
+    values.push(id_lote);
+    const query = `UPDATE lote_producto SET ${updates.join(", ")} WHERE id_lote = ?`;
+    
+    console.log('📝 Query SQL:', query);
+    console.log('📊 Valores:', values);
+    
+    await connection.query(query, values);
+
+    const [loteUpdated] = await connection.query(
+      "SELECT * FROM lote_producto WHERE id_lote = ?",
+      [id_lote]
+    );
+    
+    const lote = loteUpdated[0];
+    const id_usuario = req.user.id_usuario;
+
+    // ============================================
+    // 🔴 CASO 1: DESACTIVACIÓN (1 -> 0)
+    // ============================================
+    if (estadoAnterior === 1 && activo === 0 && lote.cantidad_actual > 0) {
+      const descripcion = `Desactivación de lote ${lote.numero_lote} - Stock removido (${lote.cantidad_actual} unidades)`;
+      
+      console.log(`🔴 Desactivando lote ${lote.numero_lote}, stock: ${lote.cantidad_actual}`);
       
       await connection.query(
         `INSERT INTO movimiento_stock 
-         (id_producto, tipo_movimiento, cantidad, descripcion, id_usuario) 
-         VALUES (?, 'ajuste', ?, 'Ajuste de cantidad en lote ${numero_lote}', ?)`,
-        [id_producto, diferencia, id_usuario]
+         (id_producto, tipo_movimiento, cantidad, descripcion, id_usuario, id_lote) 
+         VALUES (?, 'egreso', ?, ?, ?, ?)`,
+        [lote.id_producto, lote.cantidad_actual, descripcion, id_usuario, id_lote]
       );
 
-      // Actualizar stock del producto
+      await connection.query(
+        "UPDATE producto SET stock = stock - ? WHERE id_producto = ?",
+        [lote.cantidad_actual, lote.id_producto]
+      );
+      
+      console.log(`✅ Stock del producto actualizado: -${lote.cantidad_actual}`);
+    }
+
+    // ============================================
+    // 🟢 CASO 2: REACTIVACIÓN (0 -> 1)
+    // ============================================
+    if (estadoAnterior === 0 && activo === 1 && lote.cantidad_actual > 0) {
+      const descripcion = `Reactivación de lote ${lote.numero_lote} - Stock restaurado (${lote.cantidad_actual} unidades)`;
+      
+      console.log(`🟢 Reactivando lote ${lote.numero_lote}, stock: ${lote.cantidad_actual}`);
+      
+      await connection.query(
+        `INSERT INTO movimiento_stock 
+         (id_producto, tipo_movimiento, cantidad, descripcion, id_usuario, id_lote) 
+         VALUES (?, 'ingreso', ?, ?, ?, ?)`,
+        [lote.id_producto, lote.cantidad_actual, descripcion, id_usuario, id_lote]
+      );
+
       await connection.query(
         "UPDATE producto SET stock = stock + ? WHERE id_producto = ?",
-        [diferencia, id_producto]
+        [lote.cantidad_actual, lote.id_producto]
       );
+      
+      console.log(`✅ Stock del producto actualizado: +${lote.cantidad_actual}`);
+    }
+
+    // ============================================
+    // ⚖️ CASO 3: AJUSTE DE CANTIDAD (CORREGIDO)
+    // ✅ SOLO si el lote está ACTIVO
+    // ============================================
+    if (cantidad_actual !== undefined && 
+        cantidad_actual !== null && 
+        cantidad_actual !== loteActual.cantidad_actual && 
+        lote.activo === 1) {
+      
+      const diferencia = cantidad_actual - loteActual.cantidad_actual;
+      
+      if (diferencia !== 0) {
+        const descripcion = `Ajuste de cantidad en lote ${loteActual.numero_lote} (${diferencia > 0 ? '+' : ''}${diferencia} unidades)`;
+        
+        console.log(`⚖️ Ajustando lote ${loteActual.numero_lote}, diferencia: ${diferencia}`);
+        
+        await connection.query(
+          `INSERT INTO movimiento_stock 
+           (id_producto, tipo_movimiento, cantidad, descripcion, id_usuario, id_lote) 
+           VALUES (?, 'ajuste', ?, ?, ?, ?)`,
+          [loteActual.id_producto, Math.abs(diferencia), descripcion, id_usuario, id_lote]
+        );
+
+        await connection.query(
+          "UPDATE producto SET stock = stock + ? WHERE id_producto = ?",
+          [diferencia, loteActual.id_producto]
+        );
+        
+        console.log(`✅ Stock del producto actualizado: ${diferencia > 0 ? '+' : ''}${diferencia}`);
+      }
     }
 
     await connection.commit();
     
     res.json({ 
-      message: "Lote actualizado correctamente" 
+      message: "Lote actualizado correctamente",
+      lote: lote
     });
   } catch (error) {
     await connection.rollback();
     console.error("Error al actualizar lote:", error);
-    res.status(500).json({ message: "Error al actualizar lote" });
+    res.status(500).json({ 
+      message: "Error al actualizar lote",
+      error: error.message 
+    });
   } finally {
     connection.release();
   }
 };
 
-// src/controllers/lote.controller.js
-// Eliminar lote (soft delete) - VERSIÓN CORREGIDA
+// ============================================
+// 🗑️ ELIMINAR LOTE (Soft Delete)
+// ============================================
 export const deleteLote = async (req, res) => {
   const connection = await db.getConnection();
   try {
@@ -277,7 +393,6 @@ export const deleteLote = async (req, res) => {
     const id_lote = req.params.id;
     const id_usuario = req.user.id_usuario;
 
-    // Obtener información del lote antes de eliminar
     const [loteRows] = await connection.query(
       "SELECT * FROM lote_producto WHERE id_lote = ? AND activo = 1",
       [id_lote]
@@ -290,21 +405,18 @@ export const deleteLote = async (req, res) => {
 
     const lote = loteRows[0];
 
-    // ✅ CORREGIDO: Guardar el id_lote en el movimiento
     await connection.query(
       `INSERT INTO movimiento_stock 
        (id_producto, tipo_movimiento, cantidad, descripcion, id_usuario, id_lote) 
        VALUES (?, 'egreso', ?, 'Eliminación de lote ${lote.numero_lote}', ?, ?)`,
-      [lote.id_producto, lote.cantidad_actual, id_usuario, id_lote]  // ✅ Incluir id_lote
+      [lote.id_producto, lote.cantidad_actual, id_usuario, id_lote]
     );
 
-    // Actualizar stock del producto
     await connection.query(
       "UPDATE producto SET stock = stock - ? WHERE id_producto = ?",
       [lote.cantidad_actual, lote.id_producto]
     );
 
-    // Soft delete del lote
     await connection.query(
       "UPDATE lote_producto SET activo = 0 WHERE id_lote = ?",
       [id_lote]
@@ -323,7 +435,136 @@ export const deleteLote = async (req, res) => {
     connection.release();
   }
 };
-// En lote.controller.js - Agregar método para desactivar automáticamente lotes agotados
+
+// ============================================
+// 🔄 REACTIVAR LOTE
+// ============================================
+export const reactivarLote = async (req, res) => {
+  const connection = await db.getConnection();
+  try {
+    await connection.beginTransaction();
+
+    const id_lote = req.params.id;
+    const id_usuario = req.user.id_usuario;
+
+    const [loteRows] = await connection.query(
+      "SELECT * FROM lote_producto WHERE id_lote = ? AND activo = 0",
+      [id_lote]
+    );
+    
+    if (loteRows.length === 0) {
+      await connection.rollback();
+      return res.status(404).json({ message: "Lote no encontrado o ya está activo" });
+    }
+
+    const lote = loteRows[0];
+
+    if (lote.cantidad_actual > 0) {
+      await connection.query(
+        `INSERT INTO movimiento_stock 
+         (id_producto, tipo_movimiento, cantidad, descripcion, id_usuario, id_lote) 
+         VALUES (?, 'ingreso', ?, 'Reactivación de lote ${lote.numero_lote} - Stock restaurado (${lote.cantidad_actual} unidades)', ?, ?)`,
+        [lote.id_producto, lote.cantidad_actual, id_usuario, id_lote]
+      );
+
+      await connection.query(
+        "UPDATE producto SET stock = stock + ? WHERE id_producto = ?",
+        [lote.cantidad_actual, lote.id_producto]
+      );
+    }
+
+    await connection.query(
+      "UPDATE lote_producto SET activo = 1 WHERE id_lote = ?",
+      [id_lote]
+    );
+
+    await connection.commit();
+    
+    const [loteActualizado] = await connection.query(
+      "SELECT * FROM lote_producto WHERE id_lote = ?",
+      [id_lote]
+    );
+    
+    res.json({ 
+      message: "Lote reactivado correctamente",
+      lote: loteActualizado[0]
+    });
+  } catch (error) {
+    await connection.rollback();
+    console.error("Error al reactivar lote:", error);
+    res.status(500).json({ 
+      message: "Error al reactivar lote",
+      error: error.message 
+    });
+  } finally {
+    connection.release();
+  }
+};
+
+// ============================================
+// 🗑️ VACIAR STOCK DEL LOTE
+// ============================================
+export const vaciarStockLote = async (req, res) => {
+  const connection = await db.getConnection();
+  try {
+    await connection.beginTransaction();
+
+    const id_lote = req.params.id;
+    const id_usuario = req.user.id_usuario;
+
+    const [loteRows] = await connection.query(
+      "SELECT * FROM lote_producto WHERE id_lote = ? AND activo = 0",
+      [id_lote]
+    );
+    
+    if (loteRows.length === 0) {
+      await connection.rollback();
+      return res.status(404).json({ message: "Lote no encontrado o está activo" });
+    }
+
+    const lote = loteRows[0];
+    
+    if (lote.cantidad_actual === 0) {
+      await connection.rollback();
+      return res.status(400).json({ message: "El lote ya no tiene stock" });
+    }
+
+    // ✅ CORREGIDO: Registrar movimiento de egreso
+    await connection.query(
+      `INSERT INTO movimiento_stock 
+       (id_producto, tipo_movimiento, cantidad, descripcion, id_usuario, id_lote) 
+       VALUES (?, 'egreso', ?, 'Vaciar stock de lote ${lote.numero_lote} - ${lote.cantidad_actual} unidades eliminadas', ?, ?)`,
+      [lote.id_producto, lote.cantidad_actual, id_usuario, id_lote]
+    );
+
+    // ✅ CORREGIDO: NO se actualiza el stock del producto aquí
+    // Solo se pone a 0 el stock del lote
+    await connection.query(
+      "UPDATE lote_producto SET cantidad_actual = 0 WHERE id_lote = ?",
+      [id_lote]
+    );
+
+    await connection.commit();
+    
+    res.json({ 
+      message: "Stock del lote vaciado correctamente",
+      cantidad_eliminada: lote.cantidad_actual
+    });
+  } catch (error) {
+    await connection.rollback();
+    console.error("Error al vaciar stock del lote:", error);
+    res.status(500).json({ 
+      message: "Error al vaciar stock del lote",
+      error: error.message 
+    });
+  } finally {
+    connection.release();
+  }
+};
+
+// ============================================
+// 🔄 DESACTIVAR LOTES AGOTADOS AUTOMÁTICAMENTE
+// ============================================
 export const desactivarLotesAgotados = async (req, res) => {
   const connection = await db.getConnection();
   try {
