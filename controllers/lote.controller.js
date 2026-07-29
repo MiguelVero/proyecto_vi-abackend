@@ -383,7 +383,7 @@ export const updateLote = async (req, res) => {
 };
 
 // ============================================
-// 🗑️ ELIMINAR LOTE (Soft Delete)
+// 🗑️ ELIMINAR LOTE (CORREGIDO)
 // ============================================
 export const deleteLote = async (req, res) => {
   const connection = await db.getConnection();
@@ -393,8 +393,9 @@ export const deleteLote = async (req, res) => {
     const id_lote = req.params.id;
     const id_usuario = req.user.id_usuario;
 
+    // ✅ CORREGIDO: Buscar el lote sin importar su estado
     const [loteRows] = await connection.query(
-      "SELECT * FROM lote_producto WHERE id_lote = ? AND activo = 1",
+      "SELECT * FROM lote_producto WHERE id_lote = ?",
       [id_lote]
     );
     
@@ -405,20 +406,42 @@ export const deleteLote = async (req, res) => {
 
     const lote = loteRows[0];
 
-    await connection.query(
-      `INSERT INTO movimiento_stock 
-       (id_producto, tipo_movimiento, cantidad, descripcion, id_usuario, id_lote) 
-       VALUES (?, 'egreso', ?, 'Eliminación de lote ${lote.numero_lote}', ?, ?)`,
-      [lote.id_producto, lote.cantidad_actual, id_usuario, id_lote]
-    );
+    // ✅ VERIFICAR: Si está activo, no se puede eliminar
+    if (lote.activo === 1) {
+      await connection.rollback();
+      return res.status(400).json({ 
+        message: "No se puede eliminar un lote activo. Primero debe desactivarlo." 
+      });
+    }
 
-    await connection.query(
-      "UPDATE producto SET stock = stock - ? WHERE id_producto = ?",
-      [lote.cantidad_actual, lote.id_producto]
-    );
+    // ✅ VERIFICAR: Si tiene stock, no se puede eliminar
+    if (lote.cantidad_actual > 0) {
+      await connection.rollback();
+      return res.status(400).json({ 
+        message: `No se puede eliminar un lote con stock (${lote.cantidad_actual} unidades). Primero debe vaciar el stock.` 
+      });
+    }
 
+    // ✅ ELIMINAR: Si está inactivo y sin stock, proceder con la eliminación
+    // Registrar el movimiento de egreso (opcional, ya que el stock es 0)
+    if (lote.cantidad_actual > 0) {
+      await connection.query(
+        `INSERT INTO movimiento_stock 
+         (id_producto, tipo_movimiento, cantidad, descripcion, id_usuario, id_lote) 
+         VALUES (?, 'egreso', ?, 'Eliminación de lote ${lote.numero_lote}', ?, ?)`,
+        [lote.id_producto, lote.cantidad_actual, id_usuario, id_lote]
+      );
+
+      await connection.query(
+        "UPDATE producto SET stock = stock - ? WHERE id_producto = ?",
+        [lote.cantidad_actual, lote.id_producto]
+      );
+    }
+
+    // ✅ ELIMINACIÓN FÍSICA (DELETE) en lugar de soft delete
+    // Ya que el lote está inactivo y sin stock, podemos eliminarlo físicamente
     await connection.query(
-      "UPDATE lote_producto SET activo = 0 WHERE id_lote = ?",
+      "DELETE FROM lote_producto WHERE id_lote = ?",
       [id_lote]
     );
 
@@ -430,7 +453,10 @@ export const deleteLote = async (req, res) => {
   } catch (error) {
     await connection.rollback();
     console.error("Error al eliminar lote:", error);
-    res.status(500).json({ message: "Error al eliminar lote" });
+    res.status(500).json({ 
+      message: "Error al eliminar lote",
+      error: error.message 
+    });
   } finally {
     connection.release();
   }
