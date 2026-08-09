@@ -64,18 +64,16 @@ export const createProducto = async (req, res) => {
       categoriaId, 
       marcaId, 
       paisOrigenId,
-      stockMinimo, // 👈 NUEVO
-      presentacion,
-      volumen 
+      stockMinimo // 👈 NUEVO
     } = req.body;
     
     const stock = 0; // Siempre 0 al crear
 
     const [result] = await db.query(
       `INSERT INTO producto 
-       (nombre, descripcion, precio, stock,stock_minimo, id_categoria, id_marca, id_pais_origen, presentacion, volumen) 
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [nombre, descripcion, precio, stock,stockMinimo || 0, categoriaId, marcaId, paisOrigenId, presentacion, volumen]
+       (nombre, descripcion, precio, stock,stock_minimo, id_categoria, id_marca, id_pais_origen) 
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [nombre, descripcion, precio, stock,stockMinimo || 0, categoriaId, marcaId, paisOrigenId]
     );
     
     res.status(201).json({ 
@@ -89,15 +87,37 @@ export const createProducto = async (req, res) => {
 };
 
 // Actualizar producto
+// producto.controller.js
+
 export const updateProducto = async (req, res) => {
   try {
     const { id } = req.params;
-    const { nombre, descripcion, precio, stock, stockMinimo, categoriaId, marcaId,  paisOrigenId } = req.body;
+    const { nombre, descripcion, precio, stock, stockMinimo, categoriaId, marcaId, paisOrigenId } = req.body;
 
-    const [result] = await db.query(
-      "UPDATE producto SET nombre = ?, descripcion = ?, precio = ?, stock = ?, stock_minimo = ?,id_categoria= ?, id_marca= ?, id_proveedor  = ?, id_pais_origen = ? WHERE id_producto = ?",
-      [nombre, descripcion, precio, stock,stockMinimo || 0, categoriaId, marcaId, paisOrigenId, id]
-    );
+    // ✅ CONSTRUIR QUERY DINÁMICA para no actualizar stock si no viene
+    const updates = [];
+    const values = [];
+
+    if (nombre !== undefined) { updates.push('nombre = ?'); values.push(nombre); }
+    if (descripcion !== undefined) { updates.push('descripcion = ?'); values.push(descripcion); }
+    if (precio !== undefined) { updates.push('precio = ?'); values.push(precio); }
+    // ✅ SOLO actualizar stock si viene un número válido (no undefined, no null)
+    if (stock !== undefined && stock !== null) {
+      updates.push('stock = ?');
+      values.push(stock);
+    }
+    if (stockMinimo !== undefined) { updates.push('stock_minimo = ?'); values.push(stockMinimo || 0); }
+    if (categoriaId !== undefined) { updates.push('id_categoria = ?'); values.push(categoriaId); }
+    if (marcaId !== undefined) { updates.push('id_marca = ?'); values.push(marcaId); }
+    if (paisOrigenId !== undefined) { updates.push('id_pais_origen = ?'); values.push(paisOrigenId); }
+
+    if (updates.length === 0) {
+      return res.status(400).json({ message: "No hay campos para actualizar" });
+    }
+
+    values.push(id);
+    const query = `UPDATE producto SET ${updates.join(', ')} WHERE id_producto = ?`;
+    const [result] = await db.query(query, values);
 
     if (result.affectedRows === 0)
       return res.status(404).json({ message: "Producto no encontrado" });
