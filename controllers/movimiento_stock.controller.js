@@ -1,8 +1,9 @@
 // src/controllers/movimiento_stock.controller.js
 import db from "../config/db.js";
 
-// src/controllers/movimiento_stock.controller.js
-// Obtener todos los movimientos - VERSIÓN CORREGIDA
+// ============================================
+// 📥 OBTENER TODOS LOS MOVIMIENTOS
+// ============================================
 export const getMovimientos = async (req, res) => {
   try {
     const [rows] = await db.query(`
@@ -16,7 +17,7 @@ export const getMovimientos = async (req, res) => {
         m.id_usuario,
         m.id_lote,
         p.nombre as nombre_producto,
-        p.stock as stock_actual,  -- ✅ NUEVO: Obtener stock actual del producto
+        p.stock as stock_actual,
         u.nombre_usuario,
         per.nombre_completo,
         l.numero_lote,
@@ -28,7 +29,6 @@ export const getMovimientos = async (req, res) => {
       LEFT JOIN lote_producto l ON m.id_lote = l.id_lote
       ORDER BY m.fecha DESC`);
     
-    // Mapear a la estructura que espera el frontend
     const movimientosMapeados = rows.map(mov => ({
       id_movimiento: mov.id_movimiento,
       id_producto: mov.id_producto,
@@ -40,14 +40,14 @@ export const getMovimientos = async (req, res) => {
       id_lote: mov.id_lote,
       producto: {
         nombre: mov.nombre_producto,
-        stock: mov.stock_actual  // ✅ NUEVO: Incluir stock actual
+        stock: mov.stock_actual
       },
       usuario: {
         id_usuario: mov.id_usuario,
         username: mov.nombre_usuario,
         nombre: mov.nombre_completo
       },
-      lote: mov.id_lote ? {  // ✅ CORREGIDO: Siempre incluir lote si existe id_lote
+      lote: mov.id_lote ? {
         numero_lote: mov.numero_lote,
         fecha_caducidad: mov.fecha_caducidad
       } : null
@@ -60,7 +60,9 @@ export const getMovimientos = async (req, res) => {
   }
 };
 
-// Obtener movimientos por producto - VERSIÓN CORREGIDA
+// ============================================
+// 🔍 OBTENER MOVIMIENTOS POR PRODUCTO
+// ============================================
 export const getMovimientosByProducto = async (req, res) => {
   try {
     const [rows] = await db.query(
@@ -74,7 +76,7 @@ export const getMovimientosByProducto = async (req, res) => {
         m.id_usuario,
         m.id_lote,
         p.nombre as nombre_producto,
-        p.stock as stock_actual,  -- ✅ NUEVO: Obtener stock actual
+        p.stock as stock_actual,
         u.nombre_usuario,
         per.nombre_completo,
         l.numero_lote,
@@ -89,7 +91,6 @@ export const getMovimientosByProducto = async (req, res) => {
       [req.params.id_producto]
     );
     
-    // Mapear a la estructura que espera el frontend
     const movimientosMapeados = rows.map(mov => ({
       id_movimiento: mov.id_movimiento,
       id_producto: mov.id_producto,
@@ -101,7 +102,7 @@ export const getMovimientosByProducto = async (req, res) => {
       id_lote: mov.id_lote,
       producto: {
         nombre: mov.nombre_producto,
-        stock: mov.stock_actual  // ✅ NUEVO: Incluir stock actual
+        stock: mov.stock_actual
       },
       usuario: {
         id_usuario: mov.id_usuario,
@@ -121,8 +122,9 @@ export const getMovimientosByProducto = async (req, res) => {
   }
 };
 
-// src/controllers/movimiento_stock.controller.js - MODIFICAR createMovimiento
-// En movimiento_stock.controller.js - MODIFICAR createMovimiento
+// ============================================
+// ➕ CREAR MOVIMIENTO (LÓGICA CORREGIDA)
+// ============================================
 export const createMovimiento = async (req, res) => {
   const connection = await db.getConnection();
   try {
@@ -148,12 +150,10 @@ export const createMovimiento = async (req, res) => {
     }
 
     // 🟢 NUEVA VALIDACIÓN: Verificar si es un ingreso con lote NUEVO
-    // (cuando el frontend crea un lote automático/manual y luego el movimiento)
     const esIngresoConLoteNuevo = tipo_movimiento === 'ingreso' && id_lote;
     let loteEsNuevo = false;
 
     if (esIngresoConLoteNuevo) {
-      // Verificar si el lote acaba de ser creado (fecha_creación reciente)
       const [loteInfo] = await connection.query(
         'SELECT fecha_creacion, cantidad_inicial, cantidad_actual FROM lote_producto WHERE id_lote = ?',
         [id_lote]
@@ -164,38 +164,42 @@ export const createMovimiento = async (req, res) => {
         const fechaCreacion = new Date(lote.fecha_creacion);
         const ahora = new Date();
         const diferenciaMinutos = (ahora - fechaCreacion) / (1000 * 60);
-        
-        // Si el lote fue creado hace menos de 5 minutos, es nuevo
         loteEsNuevo = diferenciaMinutos < 5;
-        
-        console.log('🕒 Información del lote:', {
-          fechaCreacion: lote.fecha_creacion,
-          ahora: ahora,
-          diferenciaMinutos,
-          loteEsNuevo,
-          cantidadInicial: lote.cantidad_inicial,
-          cantidadActual: lote.cantidad_actual
-        });
       }
     }
 
-    // Validar stock para egresos/ajustes (SOLO para lotes existentes)
-    if (id_lote && (tipo_movimiento === 'egreso' || tipo_movimiento === 'ajuste')) {
+    // ✅ VALIDACIÓN DE STOCK Y LOTE
+    if (id_lote) {
       const [loteRows] = await connection.query(
-        'SELECT cantidad_actual FROM lote_producto WHERE id_lote = ? AND activo = 1',
+        'SELECT cantidad_actual, cantidad_inicial FROM lote_producto WHERE id_lote = ? AND activo = 1',
         [id_lote]
       );
       
       if (loteRows.length === 0) {
         await connection.rollback();
-        return res.status(404).json({ message: "Lote no encontrado" });
+        return res.status(404).json({ message: "Lote no encontrado o inactivo" });
       }
-      
-      if (loteRows[0].cantidad_actual < cantidad) {
+
+      const lote = loteRows[0];
+
+      // Validar stock suficiente para egresos y ajustes negativos
+      if ((tipo_movimiento === 'egreso' || (tipo_movimiento === 'ajuste' && cantidad < 0)) && lote.cantidad_actual < Math.abs(cantidad)) {
         await connection.rollback();
         return res.status(400).json({ 
-          message: `Stock insuficiente en el lote. Disponible: ${loteRows[0].cantidad_actual}` 
+          message: `Stock insuficiente en el lote. Disponible: ${lote.cantidad_actual}` 
         });
+      }
+
+      // ✅ VALIDACIÓN NUEVA: No permitir que un lote supere su capacidad inicial
+      // (Esto aplica para devoluciones, ingresos y ajustes positivos)
+      if ((tipo_movimiento === 'devolucion' || tipo_movimiento === 'ingreso' || (tipo_movimiento === 'ajuste' && cantidad > 0)) && !loteEsNuevo) {
+        const nuevoStock = lote.cantidad_actual + Math.abs(cantidad);
+        if (nuevoStock > lote.cantidad_inicial) {
+          await connection.rollback();
+          return res.status(400).json({ 
+            message: `El lote no puede superar su capacidad inicial de ${lote.cantidad_inicial} unidades. Stock actual: ${lote.cantidad_actual}. Intentas agregar: ${Math.abs(cantidad)}.` 
+          });
+        }
       }
     }
 
@@ -207,32 +211,50 @@ export const createMovimiento = async (req, res) => {
       [id_producto, tipo_movimiento, cantidad, descripcion, id_usuario, id_lote || null]
     );
 
-// Actualizar stock del producto (SOLO AQUÍ DEBE HACERSE)
-const stockModificacion = (tipo_movimiento === 'ingreso' || tipo_movimiento === 'devolucion') ? cantidad : -cantidad;
-await connection.query(
-  `UPDATE producto SET stock = stock + ? WHERE id_producto = ?`,
-  [stockModificacion, id_producto]
-);
+    // ============================================
+    // ✅ CORRECCIÓN DE LÓGICA DE STOCK
+    // ============================================
+    // Ingreso: Suma (+)
+    // Egreso: Resta (-)
+    // Devolución: Suma (+)
+    // Ajuste: Suma (+) si es positivo, Resta (-) si es negativo.
+    
+    let stockModificacion = 0;
+    
+    if (tipo_movimiento === 'ingreso' || tipo_movimiento === 'devolucion') {
+      stockModificacion = cantidad;
+    } else if (tipo_movimiento === 'egreso') {
+      stockModificacion = -cantidad;
+    } else if (tipo_movimiento === 'ajuste') {
+      // ✅ CORRECCIÓN: Si el ajuste es positivo, suma stock. Si es negativo, resta.
+      stockModificacion = cantidad;
+    }
 
-// Actualizar stock del lote (solo si no es un lote nuevo)
-if (id_lote && !loteEsNuevo) {
-  const loteModificacion = (tipo_movimiento === 'ingreso' || tipo_movimiento === 'devolucion') ? cantidad : -cantidad;
-  await connection.query(
-    `UPDATE lote_producto SET cantidad_actual = cantidad_actual + ? WHERE id_lote = ?`,
-    [loteModificacion, id_lote]
-  );
+    await connection.query(
+      `UPDATE producto SET stock = stock + ? WHERE id_producto = ?`,
+      [stockModificacion, id_producto]
+    );
+
+    // Actualizar stock del lote (solo si no es un lote nuevo)
+    if (id_lote && !loteEsNuevo) {
+      let loteModificacion = 0;
       
-      console.log('📊 Actualizando stock del lote existente:', {
-        id_lote,
-        modificacion: loteModificacion
-      });
-    } else if (id_lote && loteEsNuevo) {
-      console.log('✅ Lote es nuevo, NO se actualiza cantidad_actual (ya se hizo en createLote)');
+      if (tipo_movimiento === 'ingreso' || tipo_movimiento === 'devolucion') {
+        loteModificacion = cantidad;
+      } else if (tipo_movimiento === 'egreso') {
+        loteModificacion = -cantidad;
+      } else if (tipo_movimiento === 'ajuste') {
+        loteModificacion = cantidad;
+      }
+
+      await connection.query(
+        `UPDATE lote_producto SET cantidad_actual = cantidad_actual + ? WHERE id_lote = ?`,
+        [loteModificacion, id_lote]
+      );
     }
 
     await connection.commit();
     
-    // Obtener información completa del movimiento creado
     const [movimientoCompleto] = await connection.query(`
       SELECT m.*, p.nombre as nombre_producto, lp.numero_lote
       FROM movimiento_stock m
@@ -256,9 +278,10 @@ if (id_lote && !loteEsNuevo) {
     connection.release();
   }
 };
-// ... mantener los métodos updateMovimiento y deleteMovimiento existentes
 
-// Actualizar movimiento
+// ============================================
+// ✏️ ACTUALIZAR MOVIMIENTO
+// ============================================
 export const updateMovimiento = async (req, res) => {
   const connection = await db.getConnection();
   try {
@@ -268,7 +291,6 @@ export const updateMovimiento = async (req, res) => {
     const id_movimiento = req.params.id;
     const id_usuario = req.user.id_usuario;
 
-    // Obtener movimiento actual
     const [movimientoRows] = await connection.query(
       "SELECT * FROM movimiento_stock WHERE id_movimiento = ?",
       [id_movimiento]
@@ -282,9 +304,14 @@ export const updateMovimiento = async (req, res) => {
     const movimientoActual = movimientoRows[0];
 
     // Revertir el movimiento anterior
-    const stockModificacionAnterior = (movimientoActual.tipo_movimiento === 'ingreso' || movimientoActual.tipo_movimiento === 'devolucion') 
-      ? -movimientoActual.cantidad 
-      : movimientoActual.cantidad;
+    let stockModificacionAnterior = 0;
+    if (movimientoActual.tipo_movimiento === 'ingreso' || movimientoActual.tipo_movimiento === 'devolucion') {
+      stockModificacionAnterior = -movimientoActual.cantidad;
+    } else if (movimientoActual.tipo_movimiento === 'egreso') {
+      stockModificacionAnterior = movimientoActual.cantidad;
+    } else if (movimientoActual.tipo_movimiento === 'ajuste') {
+      stockModificacionAnterior = -movimientoActual.cantidad;
+    }
 
     await connection.query(
       `UPDATE producto SET stock = stock + ? WHERE id_producto = ?`,
@@ -292,16 +319,20 @@ export const updateMovimiento = async (req, res) => {
     );
 
     // Aplicar el nuevo movimiento
-    const stockModificacionNuevo = (tipo_movimiento === 'ingreso' || tipo_movimiento === 'devolucion') 
-      ? cantidad 
-      : -cantidad;
+    let stockModificacionNuevo = 0;
+    if (tipo_movimiento === 'ingreso' || tipo_movimiento === 'devolucion') {
+      stockModificacionNuevo = cantidad;
+    } else if (tipo_movimiento === 'egreso') {
+      stockModificacionNuevo = -cantidad;
+    } else if (tipo_movimiento === 'ajuste') {
+      stockModificacionNuevo = cantidad;
+    }
 
     await connection.query(
       `UPDATE producto SET stock = stock + ? WHERE id_producto = ?`,
       [stockModificacionNuevo, id_producto]
     );
 
-    // Actualizar el movimiento
     await connection.query(
       `UPDATE movimiento_stock 
        SET id_producto = ?, tipo_movimiento = ?, cantidad = ?, descripcion = ?, id_usuario = ?
@@ -310,10 +341,7 @@ export const updateMovimiento = async (req, res) => {
     );
 
     await connection.commit();
-    
-    res.json({ 
-      message: "Movimiento actualizado correctamente" 
-    });
+    res.json({ message: "Movimiento actualizado correctamente" });
   } catch (error) {
     await connection.rollback();
     console.error("Error al actualizar movimiento:", error);
@@ -323,7 +351,9 @@ export const updateMovimiento = async (req, res) => {
   }
 };
 
-// Eliminar movimiento
+// ============================================
+// 🗑️ ELIMINAR MOVIMIENTO
+// ============================================
 export const deleteMovimiento = async (req, res) => {
   const connection = await db.getConnection();
   try {
@@ -331,7 +361,6 @@ export const deleteMovimiento = async (req, res) => {
 
     const id_movimiento = req.params.id;
 
-    // Obtener movimiento
     const [movimientoRows] = await connection.query(
       "SELECT * FROM movimiento_stock WHERE id_movimiento = ?",
       [id_movimiento]
@@ -344,27 +373,27 @@ export const deleteMovimiento = async (req, res) => {
 
     const movimiento = movimientoRows[0];
 
-    // Revertir el efecto en el stock
-    const stockModificacion = (movimiento.tipo_movimiento === 'ingreso' || movimiento.tipo_movimiento === 'devolucion') 
-      ? -movimiento.cantidad 
-      : movimiento.cantidad;
+    let stockModificacion = 0;
+    if (movimiento.tipo_movimiento === 'ingreso' || movimiento.tipo_movimiento === 'devolucion') {
+      stockModificacion = -movimiento.cantidad;
+    } else if (movimiento.tipo_movimiento === 'egreso') {
+      stockModificacion = movimiento.cantidad;
+    } else if (movimiento.tipo_movimiento === 'ajuste') {
+      stockModificacion = -movimiento.cantidad;
+    }
 
     await connection.query(
       `UPDATE producto SET stock = stock + ? WHERE id_producto = ?`,
       [stockModificacion, movimiento.id_producto]
     );
 
-    // Eliminar el movimiento
     await connection.query(
       "DELETE FROM movimiento_stock WHERE id_movimiento = ?",
       [id_movimiento]
     );
 
     await connection.commit();
-    
-    res.json({ 
-      message: "Movimiento eliminado correctamente" 
-    });
+    res.json({ message: "Movimiento eliminado correctamente" });
   } catch (error) {
     await connection.rollback();
     console.error("Error al eliminar movimiento:", error);
@@ -373,7 +402,10 @@ export const deleteMovimiento = async (req, res) => {
     connection.release();
   }
 };
-// En movimiento_stock.controller.js - AGREGAR MÉTODO DE VERIFICACIÓN
+
+// ============================================
+// 🔍 VERIFICAR SINCRONIZACIÓN DE STOCK
+// ============================================
 export const verificarSincronizacionStock = async (req, res) => {
   try {
     const [productos] = await db.query(`
@@ -409,12 +441,15 @@ export const verificarSincronizacionStock = async (req, res) => {
         ? 'Se detectaron inconsistencias de stock' 
         : 'Stock sincronizado correctamente'
     });
-    
   } catch (error) {
     console.error('Error verificando sincronización:', error);
     res.status(500).json({ error: error.message });
   }
 };
+
+// ============================================
+// 🔍 VERIFICAR LOTES DE PRODUCTO
+// ============================================
 export const verificarLotesProducto = async (req, res) => {
   try {
     const { id_producto } = req.params;
@@ -446,12 +481,15 @@ export const verificarLotesProducto = async (req, res) => {
       lotes_detalle: result[0]?.lotes_detalle || 'Ninguno',
       sincronizado: (producto[0]?.stock || 0) === (Number(result[0]?.stock_real) || 0)
     });
-    
   } catch (error) {
     console.error('Error verificando lotes del producto:', error);
     res.status(500).json({ error: error.message });
   }
 };
+
+// ============================================
+// 🔍 OBTENER STOCK REAL PRODUCTO
+// ============================================
 export const obtenerStockRealProducto = async (req, res) => {
   try {
     const { id_producto } = req.params;
@@ -468,12 +506,15 @@ export const obtenerStockRealProducto = async (req, res) => {
       id_producto: parseInt(id_producto),
       stock_real: stockReal
     });
-    
   } catch (error) {
     console.error('Error obteniendo stock real:', error);
     res.status(500).json({ error: error.message });
   }
 };
+
+// ============================================
+// 🔧 CORREGIR STOCK PRODUCTO
+// ============================================
 export const corregirStockProducto = async (req, res) => {
   const connection = await db.getConnection();
   try {
@@ -481,13 +522,18 @@ export const corregirStockProducto = async (req, res) => {
     
     const { id_producto } = req.params;
     
-    // Obtener nombre del producto
     const [producto] = await connection.query(
-      'SELECT nombre FROM producto WHERE id_producto = ?',
+      'SELECT nombre, stock FROM producto WHERE id_producto = ?',
       [id_producto]
     );
     
-    // Calcular stock real desde lotes activos
+    if (producto.length === 0) {
+      await connection.rollback();
+      return res.status(404).json({ message: "Producto no encontrado" });
+    }
+
+    const stockAnterior = producto[0].stock;
+    
     const [lotesActivos] = await connection.query(`
       SELECT COALESCE(SUM(cantidad_actual), 0) as stock_real
       FROM lote_producto 
@@ -495,20 +541,24 @@ export const corregirStockProducto = async (req, res) => {
     `, [id_producto]);
     
     const stockReal = Number(lotesActivos[0]?.stock_real) || 0;
+    const diferencia = stockReal - stockAnterior;
+
+    if (diferencia === 0) {
+      await connection.rollback();
+      return res.json({ success: true, message: "El stock ya está sincronizado." });
+    }
     
-    // Actualizar stock del producto
     await connection.query(
       'UPDATE producto SET stock = ? WHERE id_producto = ?',
       [stockReal, id_producto]
     );
     
-    // Registrar el ajuste en movimientos
     const id_usuario = req.user.id_usuario;
     await connection.query(`
       INSERT INTO movimiento_stock 
       (id_producto, tipo_movimiento, cantidad, descripcion, id_usuario)
-      VALUES (?, 'ajuste', ?, 'Corrección automática de stock - Sincronización con lotes', ?)
-    `, [id_producto, stockReal, id_usuario]);
+      VALUES (?, 'ajuste', ?, ?, ?)
+    `, [id_producto, diferencia, `Corrección automática de stock (${stockAnterior} -> ${stockReal})`, id_usuario]);
     
     await connection.commit();
     
@@ -518,7 +568,6 @@ export const corregirStockProducto = async (req, res) => {
       id_producto: parseInt(id_producto),
       stock_corregido: stockReal
     });
-    
   } catch (error) {
     await connection.rollback();
     console.error('Error corrigiendo stock:', error);

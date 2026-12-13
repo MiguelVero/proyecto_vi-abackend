@@ -47,14 +47,14 @@ export const verificarDisponibilidad = async (req, res) => {
       return res.status(400).json({ message: "Datos incompletos" });
     }
     
-    // Obtener receta
     const [receta] = await db.query(`
       SELECT 
         r.id_insumo,
         r.cantidad_necesaria,
         i.nombre as insumo_nombre,
         i.stock_actual,
-        i.unidad_medida
+        i.unidad_medida,
+        i.costo_promedio
       FROM receta_producto r
       LEFT JOIN insumo i ON r.id_insumo = i.id_insumo
       WHERE r.id_producto = ? AND r.activo = 1
@@ -66,7 +66,6 @@ export const verificarDisponibilidad = async (req, res) => {
       });
     }
     
-    // Calcular disponibilidad
     const insumosFaltantes = [];
     let disponible = true;
     
@@ -128,7 +127,6 @@ const generarNumeroLote = async (connection, id_producto, nombreProducto) => {
   const mes = (fecha.getMonth() + 1).toString().padStart(2, '0');
   const baseLote = `${prefijo}-${año}${mes}`;
   
-  // Buscar último consecutivo
   const [lotesExistentes] = await connection.query(
     `SELECT numero_lote FROM lote_producto 
      WHERE numero_lote LIKE ? AND id_producto = ?
@@ -155,7 +153,7 @@ const generarNumeroLote = async (connection, id_producto, nombreProducto) => {
 // ============================================
 const calcularFechaCaducidad = (nombreProducto) => {
   const fecha = new Date();
-  let meses = 6; // Por defecto 6 meses
+  let meses = 6;
   
   if (nombreProducto.includes("Bidón")) meses = 6;
   else if (nombreProducto.includes("Paquete")) meses = 12;
@@ -166,17 +164,17 @@ const calcularFechaCaducidad = (nombreProducto) => {
 };
 
 // ============================================
-// 5. EJECUTAR PRODUCCIÓN (EL MÉTODO PRINCIPAL)
+// 5. EJECUTAR PRODUCCIÓN (CORREGIDO)
 // ============================================
 export const ejecutarProduccion = async (req, res) => {
   const connection = await db.getConnection();
   try {
     await connection.beginTransaction();
     
-    const { id_producto, cantidad_producir, descripcion } = req.body;
+       // ✅ NUEVO: Recibir periodo_meses
+    const { id_producto, cantidad_producir, descripcion, periodo_meses } = req.body;
     const id_usuario = req.user.id_usuario;
     
-    // Validar datos
     if (!id_producto || !cantidad_producir || cantidad_producir <= 0) {
       await connection.rollback();
       return res.status(400).json({ message: "Datos incompletos" });
@@ -215,7 +213,7 @@ export const ejecutarProduccion = async (req, res) => {
       });
     }
     
-    // 3. Verificar stock de insumos (consumo)
+    // 3. Verificar stock de insumos
     for (const insumo of receta) {
       const cantidadNecesaria = insumo.cantidad_necesaria * cantidad_producir;
       if (insumo.stock_actual < cantidadNecesaria) {
@@ -231,19 +229,31 @@ export const ejecutarProduccion = async (req, res) => {
     // 4. Generar número de lote
     const numeroLote = await generarNumeroLote(connection, id_producto, nombreProducto);
     
-    // 5. Calcular fecha de caducidad
-    const fechaCaducidad = calcularFechaCaducidad(nombreProducto);
+   // 5. Calcular fecha de caducidad (usando el período seleccionado)
+    let meses = periodo_meses || 6; // Por defecto 6 si no se envía
     
-    // 6. CREAR NUEVO LOTE DEL PRODUCTO TERMINADO
+    // Si no se envió período, usar la lógica anterior por tipo de producto
+    if (!periodo_meses) {
+      if (nombreProducto.includes("Bidón")) meses = 6;
+      else if (nombreProducto.includes("Paquete")) meses = 12;
+      else if (nombreProducto.includes("Botella")) meses = 12;
+    }
+    
+    const fechaCaducidad = new Date();
+    fechaCaducidad.setMonth(fechaCaducidad.getMonth() + meses);
+    const fechaCaducidadStr = fechaCaducidad.toISOString().split('T')[0];
+
+    
+   // 6. Crear lote con la fecha calculada
     const [loteResult] = await connection.query(
       `INSERT INTO lote_producto 
        (id_producto, numero_lote, fecha_caducidad, cantidad_inicial, cantidad_actual) 
        VALUES (?, ?, ?, ?, ?)`,
-      [id_producto, numeroLote, fechaCaducidad, cantidad_producir, cantidad_producir]
+      [id_producto, numeroLote, fechaCaducidadStr, cantidad_producir, cantidad_producir]
     );
     const id_lote = loteResult.insertId;
     
-    // 7. REGISTRAR MOVIMIENTO DE INGRESO DEL PRODUCTO
+    // 7. Registrar movimiento de ingreso del PRODUCTO
     await connection.query(
       `INSERT INTO movimiento_stock 
        (id_producto, tipo_movimiento, cantidad, descripcion, id_usuario, id_lote) 
@@ -253,13 +263,13 @@ export const ejecutarProduccion = async (req, res) => {
        id_usuario, id_lote]
     );
     
-    // 8. ACTUALIZAR STOCK DEL PRODUCTO
+    // 8. Actualizar stock del producto
     await connection.query(
       "UPDATE producto SET stock = stock + ? WHERE id_producto = ?",
       [cantidad_producir, id_producto]
     );
     
-    // 9. CONSUMIR INSUMOS Y REGISTRAR MOVIMIENTOS
+    // 9. ✅ CONSUMIR INSUMOS (SOLO ACTUALIZAR STOCK, SIN MOVIMIENTO)
     const insumosConsumidos = [];
     for (const insumo of receta) {
       const cantidadConsumir = insumo.cantidad_necesaria * cantidad_producir;
@@ -270,16 +280,7 @@ export const ejecutarProduccion = async (req, res) => {
         [cantidadConsumir, insumo.id_insumo]
       );
       
-      // Registrar movimiento de EGRESO del insumo
-      await connection.query(
-        `INSERT INTO movimiento_stock 
-         (id_producto, tipo_movimiento, cantidad, descripcion, id_usuario) 
-         VALUES (?, 'egreso', ?, ?, ?)`,
-        [insumo.id_insumo, cantidadConsumir, 
-         `⚙️ CONSUMO: ${cantidadConsumir} ${insumo.insumo_nombre} para producción de ${cantidad_producir} unidades de ${nombreProducto}`, 
-         id_usuario]
-      );
-      
+      // Guardar para la respuesta
       insumosConsumidos.push({
         id_insumo: insumo.id_insumo,
         nombre: insumo.insumo_nombre,
@@ -289,7 +290,7 @@ export const ejecutarProduccion = async (req, res) => {
       });
     }
     
-    // 10. REGISTRAR EN HISTORIAL DE PRODUCCIÓN
+    // 10. Registrar en historial de producción
     await connection.query(
       `INSERT INTO produccion_historial 
        (id_producto, cantidad_producida, numero_lote, id_usuario, descripcion) 
@@ -300,7 +301,6 @@ export const ejecutarProduccion = async (req, res) => {
     
     await connection.commit();
     
-    // Calcular costo total de producción
     const costoTotal = insumosConsumidos.reduce((sum, i) => sum + i.subtotal, 0);
     const costoUnitario = costoTotal / cantidad_producir;
     
@@ -313,6 +313,7 @@ export const ejecutarProduccion = async (req, res) => {
         cantidad_producida: cantidad_producir,
         numero_lote: numeroLote,
         fecha_caducidad: fechaCaducidad,
+        periodo_meses: meses, // ✅ Devolver el período usado
         fecha_produccion: new Date().toISOString(),
         costo_total: costoTotal,
         costo_unitario: costoUnitario

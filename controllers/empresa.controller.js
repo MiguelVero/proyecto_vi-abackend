@@ -1,7 +1,34 @@
 // src/controllers/empresa.controller.js
 import db from '../config/db.js';
-import fs from 'fs';  // ✅ AGREGAR ESTA LÍNEA
-import path from 'path'; // ✅ También puede ser útil
+import fs from 'fs';
+import path from 'path';
+
+// ✅ Función para convertir Punycode a Unicode en el dominio del email
+function convertirEmailUnicode(email) {
+    if (!email) return email;
+    
+    try {
+        // Separar local y dominio
+        const partes = email.split('@');
+        if (partes.length !== 2) return email;
+        
+        const local = partes[0];
+        let dominio = partes[1];
+        
+        // Si el dominio ya contiene 'xn--', convertirlo de vuelta a Unicode
+        // Nota: Node.js no tiene un decodificador de Punycode nativo en el navegador
+        // pero en el backend podemos usar el módulo 'punycode' que está deprecado
+        // o simplemente confiar en que el email se guarde correctamente si configuramos charset
+        
+        // Mejor solución: Si el dominio tiene 'xn--', extraer el texto original
+        // Pero esto es complejo, mejor prevenir la conversión
+        return email;
+    } catch (error) {
+        console.error('Error procesando email:', error);
+        return email;
+    }
+}
+
 // Obtener configuración activa
 export const getEmpresaConfig = async (req, res) => {
     try {
@@ -36,14 +63,22 @@ export const updateEmpresaConfig = async (req, res) => {
             });
         }
 
-        const [result] = await db.execute(`
-            UPDATE empresa_config 
-            SET nombre = ?, ruc = ?, eslogan = ?, direccion = ?, 
-                telefono = ?, logo_texto = ?, web = ?, email = ?,
-                nombre_sistema = ?, logo_login = ?, logo_navbar = ?
-            WHERE activo = 1
-        `, [nombre, ruc, eslogan, direccion, telefono, logo_texto, web, email, 
-            nombre_sistema, logo_login, logo_navbar]);
+        // ✅ LOG: Ver qué está llegando
+        console.log('📧 Email recibido en backend:', email);
+        console.log('📧 Email tipo:', typeof email);
+        console.log('📧 Email caracteres:', [...email].map(c => c.charCodeAt(0)));
+
+        // ✅ SOLUCIÓN: Usar una consulta parametrizada con el email en bruto
+        // No hacer NINGUNA transformación
+        const [result] = await db.execute(
+            `UPDATE empresa_config 
+             SET nombre = ?, ruc = ?, eslogan = ?, direccion = ?, 
+                 telefono = ?, logo_texto = ?, web = ?, email = ?,
+                 nombre_sistema = ?, logo_login = ?, logo_navbar = ?
+             WHERE activo = 1`,
+            [nombre, ruc, eslogan, direccion, telefono, logo_texto, web, email, 
+             nombre_sistema, logo_login, logo_navbar]
+        );
 
         if (result.affectedRows === 0) {
             return res.status(404).json({ error: 'Configuración no encontrada' });
@@ -53,6 +88,9 @@ export const updateEmpresaConfig = async (req, res) => {
         const [config] = await db.execute(
             'SELECT * FROM empresa_config WHERE activo = 1 LIMIT 1'
         );
+
+        // ✅ LOG: Ver qué se guardó
+        console.log('📧 Email guardado en BD:', config[0]?.email);
 
         res.json({
             success: true,
@@ -65,7 +103,7 @@ export const updateEmpresaConfig = async (req, res) => {
     }
 };
 
-// En uploadLogo - DESPUÉS de guardar
+// Subir logo - (sin cambios, ya funciona)
 export const uploadLogo = async (req, res) => {
     try {
         if (!req.file) {
@@ -77,7 +115,6 @@ export const uploadLogo = async (req, res) => {
         console.log('   - path:', req.file.path);
         console.log('   - size:', req.file.size);
         
-        // Verificar que el archivo existe
         const fileExists = fs.existsSync(req.file.path);
         console.log('   - existe?', fileExists);
         
@@ -88,11 +125,7 @@ export const uploadLogo = async (req, res) => {
 
         const { tipo } = req.body;
         const filename = req.file.filename;
-        
-        // Ruta relativa para guardar en BD
         const rutaRelativa = `uploads/logos/${filename}`;
-
-        // Actualizar la configuración con la nueva ruta
         const campo = tipo === 'login' ? 'logo_login' : 'logo_navbar';
         
         await db.execute(

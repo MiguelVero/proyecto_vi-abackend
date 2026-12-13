@@ -5,8 +5,7 @@ import {
   getProductos, 
   getProductoById, 
   createProducto, 
-  updateProducto, 
-  deleteProducto 
+  updateProducto
 } from "../controllers/producto.controller.js";
 
 const router = express.Router();
@@ -18,6 +17,4 @@ router.get("/:id", verifyToken, requireRole([1, 2, 4], 'productos'), getProducto
 // Rutas protegidas para modificación (solo Admin y Almacenero)
 router.post("/", verifyToken, requireRole([1, 4], 'productos'), createProducto);
 router.put("/:id", verifyToken, requireRole([1, 4], 'productos'), updateProducto);
-router.delete("/:id", verifyToken, requireRole([1], 'productos'), deleteProducto); // Solo Admin
-
 export default router;

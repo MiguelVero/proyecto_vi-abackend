@@ -1,24 +1,30 @@
 import db from "../config/db.js";
 
-// Obtener todos los productos
+// src/controllers/producto.controller.js - getProductos
 export const getProductos = async (req, res) => {
   try {
-    const [rows] = await db.query("SELECT * FROM producto");
+    const [rows] = await db.query(`
+      SELECT 
+        p.*,
+        (SELECT COUNT(*) FROM receta_producto r WHERE r.id_producto = p.id_producto AND r.activo = 1) > 0 AS tiene_receta
+      FROM producto p
+    `);
     
-    // Mapear los nombres de columnas para el frontend
     const productosMapeados = rows.map(producto => ({
       id_producto: producto.id_producto,
       nombre: producto.nombre,
       descripcion: producto.descripcion,
       precio: producto.precio,
       stock: producto.stock,
-       stock_minimo: producto.stock_minimo, // 👈 NUEVO
-      categoriaId: producto.id_categoria ,  // ← Cambiado de categoriaId a categoria_id
-      marcaId: producto.id_marca,          // ← Cambiado de marcaId a marca_id  
-      paisOrigenId: producto.id_pais_origen // ← Cambiado de paisOrigenId a pais_origen_id
+      stock_minimo: producto.stock_minimo,
+      categoriaId: producto.id_categoria,
+      marcaId: producto.id_marca,
+      paisOrigenId: producto.id_pais_origen,
+      // ✅ NUEVO: Incluir el estado activo como booleano
+      activo: Boolean(producto.activo),
+      tiene_receta: Boolean(producto.tiene_receta) // ✅ NUEVO
     }));
     
-    //console.log('Productos mapeados:', productosMapeados); // Para debug
     res.json(productosMapeados);
   } catch (error) {
     console.error("Error al obtener productos:", error);
@@ -86,30 +92,27 @@ export const createProducto = async (req, res) => {
   }
 };
 
-// Actualizar producto
-// producto.controller.js
+// producto.controller.js (ya lo tienes actualizado con la query dinámica)
+// Solo asegúrate de que el campo 'activo' se pueda actualizar
 
 export const updateProducto = async (req, res) => {
   try {
     const { id } = req.params;
-    const { nombre, descripcion, precio, stock, stockMinimo, categoriaId, marcaId, paisOrigenId } = req.body;
+    const { nombre, descripcion, precio, stock, stockMinimo, categoriaId, marcaId, paisOrigenId, activo } = req.body;
 
-    // ✅ CONSTRUIR QUERY DINÁMICA para no actualizar stock si no viene
     const updates = [];
     const values = [];
 
     if (nombre !== undefined) { updates.push('nombre = ?'); values.push(nombre); }
     if (descripcion !== undefined) { updates.push('descripcion = ?'); values.push(descripcion); }
     if (precio !== undefined) { updates.push('precio = ?'); values.push(precio); }
-    // ✅ SOLO actualizar stock si viene un número válido (no undefined, no null)
-    if (stock !== undefined && stock !== null) {
-      updates.push('stock = ?');
-      values.push(stock);
-    }
+    if (stock !== undefined && stock !== null) { updates.push('stock = ?'); values.push(stock); }
     if (stockMinimo !== undefined) { updates.push('stock_minimo = ?'); values.push(stockMinimo || 0); }
     if (categoriaId !== undefined) { updates.push('id_categoria = ?'); values.push(categoriaId); }
     if (marcaId !== undefined) { updates.push('id_marca = ?'); values.push(marcaId); }
     if (paisOrigenId !== undefined) { updates.push('id_pais_origen = ?'); values.push(paisOrigenId); }
+    // ✅ Permitir actualizar 'activo'
+    if (activo !== undefined) { updates.push('activo = ?'); values.push(activo); }
 
     if (updates.length === 0) {
       return res.status(400).json({ message: "No hay campos para actualizar" });
@@ -126,19 +129,5 @@ export const updateProducto = async (req, res) => {
   } catch (error) {
     console.error("Error al actualizar producto:", error);
     res.status(500).json({ message: "Error al actualizar producto" });
-  }
-};
-
-// Eliminar producto
-export const deleteProducto = async (req, res) => {
-  try {
-    const [result] = await db.query("DELETE FROM producto WHERE id_producto = ?", [req.params.id]);
-    if (result.affectedRows === 0)
-      return res.status(404).json({ message: "Producto no encontrado" });
-
-    res.json({ message: "Producto eliminado correctamente" });
-  } catch (error) {
-    console.error("Error al eliminar producto:", error);
-    res.status(500).json({ message: "Error al eliminar producto" });
   }
 };
